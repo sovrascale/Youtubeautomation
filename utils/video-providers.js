@@ -4,7 +4,7 @@ const path = require('path');
 const axios = require('axios');
 const Replicate = require('replicate');
 
-const DEFAULT_PROVIDER_ORDER = ['seedance', 'minimax_h3', 'google_omni', 'kling', 'wan', 'slideshow'];
+const DEFAULT_PROVIDER_ORDER = ['veo', 'seedance', 'minimax_h3', 'google_omni', 'kling', 'wan', 'slideshow'];
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Number(value)));
 
@@ -292,6 +292,94 @@ class GoogleOmniProvider extends VideoProvider {
   }
 }
 
+class VeoProvider extends VideoProvider {
+  constructor(credentials, options = {}) {
+    const creds = normalizeCredentials(credentials);
+    super('veo', {
+      model: options.model || process.env.VEO_VIDEO_MODEL || 'veo-3.1-fast-generate-001',
+      capabilities: {
+        minDuration: 4, maxDuration: 8, defaultResolution: '720p', maxPromptLength: 4000,
+        text: true, firstFrame: true, nativeAudio: true
+      }
+    });
+    const useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
+    const key = options.apiKey || creds.gemini?.apiKey || process.env.GEMINI_API_KEY;
+    if (options.client) this.client = options.client;
+    else if (useVertex || key) {
+      const { GoogleGenAI } = require('@google/genai');
+      this.client = useVertex
+        ? new GoogleGenAI({
+            vertexai: true,
+            project: process.env.GOOGLE_CLOUD_PROJECT || 'project-ebcfbebf-b0f9-4a1a-b31',
+            location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1'
+          })
+        : new GoogleGenAI({ apiKey: key });
+    }
+  }
+
+  isAvailable() { return Boolean(this.client); }
+
+  async createTask(input) {
+    const request = this.normalizeRequest(input);
+    const params = {
+      model: this.model,
+      prompt: request.prompt,
+      config: {
+        aspectRatio: request.aspectRatio || '16:9',
+        durationSeconds: clamp(request.duration || 8, 4, 8)
+      }
+    };
+    if (request.firstFrame) {
+      const dataUrl = await fileToDataUrl(request.firstFrame);
+      const match = dataUrl?.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) params.image = { mimeType: match[1], imageBytes: match[2] };
+    }
+    const operation = await this.client.models.generateVideos(params);
+    const video = operation.response?.generatedVideos?.[0]?.video || null;
+    return {
+      externalTaskId: operation.name,
+      operation,
+      status: operation.done ? (operation.error ? 'failed' : 'succeeded') : 'queued',
+      outputUrl: video?.uri || null,
+      videoObj: video,
+      error: operation.error?.message || null
+    };
+  }
+
+  async getTask(id, prevTask = {}) {
+    const operation = await this.client.operations.getVideosOperation({
+      operation: prevTask.operation || { name: id }
+    });
+    const video = operation.response?.generatedVideos?.[0]?.video || null;
+    return {
+      externalTaskId: operation.name || id,
+      operation,
+      status: operation.done ? (operation.error ? 'failed' : 'succeeded') : 'running',
+      outputUrl: video?.uri || null,
+      videoObj: video,
+      error: operation.error?.message || null
+    };
+  }
+
+  async downloadResult(task, outputPath) {
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    if (task.videoObj?.videoBytes) {
+      await fs.writeFile(outputPath, Buffer.from(task.videoObj.videoBytes, 'base64'));
+      return outputPath;
+    }
+    if (task.videoObj) {
+      await this.client.files.download({ file: task.videoObj, downloadPath: outputPath });
+      return outputPath;
+    }
+    if (task.outputUrl) {
+      const response = await axios.get(task.outputUrl, { responseType: 'arraybuffer', timeout: 120000 });
+      await fs.writeFile(outputPath, Buffer.from(response.data));
+      return outputPath;
+    }
+    throw new Error('Veo completed without returning video data or URI');
+  }
+}
+
 class KlingProvider extends VideoProvider {
   constructor(credentials, options = {}) {
     const creds = normalizeCredentials(credentials);
@@ -432,6 +520,7 @@ class VideoProviderRegistry {
   constructor(credentials = {}, options = {}) {
     const injected = options.providers || {};
     this.providers = new Map([
+      ['veo', injected.veo || new VeoProvider(credentials, options.veo)],
       ['seedance', injected.seedance || new SeedanceProvider(credentials, options.seedance)],
       ['minimax_h3', injected.minimax_h3 || new MiniMaxH3Provider(credentials, options.minimax_h3)],
       ['google_omni', injected.google_omni || new GoogleOmniProvider(credentials, options.google_omni)],
@@ -461,6 +550,7 @@ module.exports = {
   DEFAULT_PROVIDER_ORDER,
   VideoProvider,
   VideoProviderRegistry,
+  VeoProvider,
   SeedanceProvider,
   MiniMaxH3Provider,
   GoogleOmniProvider,
