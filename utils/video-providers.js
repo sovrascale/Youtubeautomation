@@ -214,6 +214,7 @@ class GoogleOmniProvider extends VideoProvider {
         nativeAudio: true, conversationalEditing: true
       }
     });
+    this.operations = new Map();
     const useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
     const key = options.apiKey || creds.gemini?.apiKey || process.env.GEMINI_API_KEY;
     if (options.client) this.client = options.client;
@@ -302,6 +303,7 @@ class VeoProvider extends VideoProvider {
         text: true, firstFrame: true, nativeAudio: true
       }
     });
+    this.operations = new Map();
     const useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
     const key = options.apiKey || creds.gemini?.apiKey || process.env.GEMINI_API_KEY;
     if (options.client) this.client = options.client;
@@ -335,6 +337,7 @@ class VeoProvider extends VideoProvider {
       if (match) params.image = { mimeType: match[1], imageBytes: match[2] };
     }
     const operation = await this.client.models.generateVideos(params);
+    if (operation?.name) this.operations.set(operation.name, operation);
     const video = operation.response?.generatedVideos?.[0]?.video || null;
     return {
       externalTaskId: operation.name,
@@ -347,9 +350,11 @@ class VeoProvider extends VideoProvider {
   }
 
   async getTask(id, prevTask = {}) {
-    const operation = await this.client.operations.getVideosOperation({
-      operation: prevTask.operation || { name: id }
-    });
+    const { GenerateVideosOperation } = require('@google/genai');
+    const op = prevTask.operation || this.operations.get(id) || Object.assign(new GenerateVideosOperation(), { name: id });
+    const operation = await this.client.operations.getVideosOperation({ operation: op });
+    if (operation?.name) this.operations.set(operation.name, operation);
+    if (operation.done && (operation?.name || id)) this.operations.delete(operation?.name || id);
     const video = operation.response?.generatedVideos?.[0]?.video || null;
     return {
       externalTaskId: operation.name || id,
