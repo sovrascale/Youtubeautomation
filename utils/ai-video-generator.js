@@ -98,15 +98,22 @@ class AIVideoGenerator {
       this.logger.warn('Replicate API key not found - advanced video generation unavailable');
     }
 
-    // Gemini media generation (images + native TTS) — free-tier alternative to OpenAI
+    // Gemini / Vertex AI media generation (images + native TTS)
+    const useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
     const geminiKey = resolvedCredentials.gemini?.apiKey || process.env.GEMINI_API_KEY;
-    if (geminiKey) {
+    if (useVertex || geminiKey) {
       try {
         const { GoogleGenAI } = require('@google/genai');
-        this.gemini = new GoogleGenAI({ apiKey: geminiKey });
-        this.logger.info('Gemini media service initialized (images + TTS)');
+        this.gemini = useVertex
+          ? new GoogleGenAI({
+              vertexai: true,
+              project: process.env.GOOGLE_CLOUD_PROJECT || 'project-ebcfbebf-b0f9-4a1a-b31',
+              location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1'
+            })
+          : new GoogleGenAI({ apiKey: geminiKey });
+        this.logger.info(useVertex ? 'Vertex AI media service initialized (Imagen/Gemini)' : 'Gemini media service initialized (images + TTS)');
       } catch (error) {
-        this.logger.warn('Failed to initialize Gemini media service:', error.message);
+        this.logger.warn('Failed to initialize Gemini/Vertex AI media service:', error.message);
       }
     }
     
@@ -502,6 +509,22 @@ class AIVideoGenerator {
       return localPaths;
     } catch (error) {
       this.logger.error('Visual asset generation failed:', error);
+      const studioSettings = await this.getStudioMediaSettings();
+      if (this.stockBRoll?.isAvailable() && studioSettings.stockBrollEnabled) {
+        try {
+          const stockPhotos = await this.stockBRoll.fetchForScenes([prompt], {
+            mediaType: 'photo',
+            orientation: 'landscape',
+            maxClips: count
+          });
+          if (stockPhotos.length) {
+            this.lastStockAssets.push(...stockPhotos);
+            return stockPhotos.map(item => item.localPath);
+          }
+        } catch (stockError) {
+          this.logger.warn(`Stock photo fallback failed: ${stockError.message}`);
+        }
+      }
       return await this.simulateVisualAssets(prompt, style, count);
     }
   }
@@ -568,6 +591,30 @@ class AIVideoGenerator {
   }
 
   async generateGeminiImage(prompt, imagePath) {
+    if (process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true') {
+      const imagenModel = process.env.VERTEX_IMAGE_MODEL || 'imagen-3.0-generate-002';
+      const imgResp = await this.gemini.models.generateImages({
+        model: imagenModel,
+        prompt,
+        config: {
+          numberOfImages: 1,
+          aspectRatio: '16:9'
+        }
+      });
+      const b64 = imgResp?.generatedImages?.[0]?.image?.imageBytes;
+      if (!b64) {
+        throw new Error(`Vertex AI Imagen (${imagenModel}) returned no image data`);
+      }
+      const imageBuffer = Buffer.from(b64, 'base64');
+      const metadata = await sharp(imageBuffer, { failOn: 'error' }).metadata();
+      if (!metadata.width || !metadata.height) {
+        throw new Error('Vertex AI Imagen returned an invalid image asset');
+      }
+      await fs.writeFile(imagePath, imageBuffer);
+      this.logger.info(`Generated Vertex AI Imagen asset: ${imagePath} (${metadata.width}x${metadata.height})`);
+      return imagePath;
+    }
+
     const model = this.geminiImageModel();
 
     const response = await this.gemini.models.generateContent({
@@ -686,7 +733,7 @@ class AIVideoGenerator {
         const stockClips = await this.stockBRoll.fetchForScenes(prompts, {
           mediaType: 'video',
           orientation: options.orientation || 'landscape',
-          maxClips: Math.min(6, Math.max(2, prompts.length))
+          maxClips: Math.min(12, Math.max(2, prompts.length))
         });
         if (stockClips.length) {
           this.lastStockAssets = stockClips;
@@ -800,7 +847,7 @@ class AIVideoGenerator {
       else args.push('-stream_loop', '-1', '-t', duration, '-i', segment.path);
     }
     const filters = segments.map((segment, index) =>
-      `[${index}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p,trim=duration=${Number(segment.duration).toFixed(2)},setpts=PTS-STARTPTS[v${index}]`
+      `[${index}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,fps=30,format=yuv420p,trim=duration=${Number(segment.duration).toFixed(2)},setpts=PTS-STARTPTS[v${index}]`
     );
     filters.push(`${segments.map((_, index) => `[v${index}]`).join('')}concat=n=${segments.length}:v=1:a=0[vout]`);
     args.push('-filter_complex', filters.join(';'), '-map', '[vout]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', outputPath);
@@ -861,7 +908,7 @@ class AIVideoGenerator {
     }
 
     const { chromium } = require('playwright');
-    const browser = await chromium.launch();
+    const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-setuid-sandbox'] });
     const slidesDir = path.join(path.dirname(outputPath), 'slides');
 
     try {
@@ -930,7 +977,7 @@ class AIVideoGenerator {
     } else {
       zoompan = `zoompan=z='1.06':x='(iw-iw/zoom)*(on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
     }
-    return `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[s${inputIndex}]`;
+    return `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setpts=PTS-STARTPTS,settb=1/30,setsar=1,format=yuv420p[s${inputIndex}]`;
   }
 
   async renderSlidesToVideo(stills, totalDuration, videoPath, options = {}) {
@@ -993,8 +1040,24 @@ class AIVideoGenerator {
         '-r', '30',
         videoPath
       );
-      await runFFmpeg(args);
-      return videoPath;
+      try {
+        await runFFmpeg(args);
+        return videoPath;
+      } catch (xfadeErr) {
+        this.logger.warn(`Ken Burns xfade failed (${xfadeErr.message}), falling back to concat...`);
+        const concatArgs = ['-y'];
+        const concatFilters = [];
+        const slideSec = Math.max(2, totalDuration / stills.length).toFixed(2);
+        for (let i = 0; i < stills.length; i++) {
+          concatArgs.push('-loop', '1', '-t', slideSec, '-framerate', '30', '-i', stills[i]);
+          concatFilters.push(`[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p[c${i}]`);
+        }
+        const inputs = stills.map((_, i) => `[c${i}]`).join('');
+        concatFilters.push(`${inputs}concat=n=${stills.length}:v=1:a=0[vfinal]`);
+        concatArgs.push('-filter_complex', concatFilters.join(';'), '-map', '[vfinal]', '-c:v', 'libx264', '-preset', 'veryfast', '-r', '30', videoPath);
+        await runFFmpeg(concatArgs);
+        return videoPath;
+      }
     }
 
     for (const still of stills) {
@@ -1003,8 +1066,24 @@ class AIVideoGenerator {
 
     if (stills.length === 1) {
       args.push('-vf', 'format=yuv420p', '-c:v', 'libx264', videoPath);
-      await runFFmpeg(args);
-      return videoPath;
+      try {
+        await runFFmpeg(args);
+        return videoPath;
+      } catch (xfadeErr) {
+        this.logger.warn(`Ken Burns xfade failed (${xfadeErr.message}), falling back to concat...`);
+        const concatArgs = ['-y'];
+        const concatFilters = [];
+        const slideSec = Math.max(2, totalDuration / stills.length).toFixed(2);
+        for (let i = 0; i < stills.length; i++) {
+          concatArgs.push('-loop', '1', '-t', slideSec, '-framerate', '30', '-i', stills[i]);
+          concatFilters.push(`[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p[c${i}]`);
+        }
+        const inputs = stills.map((_, i) => `[c${i}]`).join('');
+        concatFilters.push(`${inputs}concat=n=${stills.length}:v=1:a=0[vfinal]`);
+        concatArgs.push('-filter_complex', concatFilters.join(';'), '-map', '[vfinal]', '-c:v', 'libx264', '-preset', 'veryfast', '-r', '30', videoPath);
+        await runFFmpeg(concatArgs);
+        return videoPath;
+      }
     }
 
     // Chain crossfades: transition k starts fade seconds before slide k ends
@@ -1443,6 +1522,27 @@ class AIVideoGenerator {
       };
     } catch (error) {
       this.logger.error('Thumbnail generation failed:', error);
+      const studioSettings = await this.getStudioMediaSettings();
+      if (this.stockBRoll?.isAvailable() && studioSettings.stockBrollEnabled) {
+        try {
+          const stockPhotos = await this.stockBRoll.fetchForScenes([script.title || 'youtube video'], {
+            mediaType: 'photo',
+            orientation: 'landscape',
+            maxClips: 1
+          });
+          if (stockPhotos.length) {
+            const localPath = stockPhotos[0].localPath;
+            const metadata = await sharp(localPath).metadata();
+            return {
+              path: localPath,
+              dimensions: { width: metadata.width, height: metadata.height },
+              fileSize: await this.getFileSize(localPath)
+            };
+          }
+        } catch (stockError) {
+          this.logger.warn(`Stock thumbnail fallback failed: ${stockError.message}`);
+        }
+      }
       return await this.simulateThumbnailGeneration(script, style);
     }
   }

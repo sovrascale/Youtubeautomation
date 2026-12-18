@@ -7,13 +7,19 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-# Install Chromium runtime deps & FFmpeg so slideshow rendering, kinetic captions, and Shorts work out of the box
+# Install Chromium runtime deps, FFmpeg, Edge-TTS, and offline Piper TTS so slideshow rendering, kinetic captions, Shorts, and human-like neural TTS work out of the box
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
     curl \
     fonts-liberation \
     fonts-dejavu-core \
+    python3 \
+    python3-pip \
+    && pip3 install --no-cache-dir --break-system-packages edge-tts piper-tts \
+    && mkdir -p /app/models/piper \
+    && curl -fsSL -L "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/en_US-ryan-high.onnx" -o /app/models/piper/en_US-ryan-high.onnx \
+    && curl -fsSL -L "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/en_US-ryan-high.onnx.json" -o /app/models/piper/en_US-ryan-high.onnx.json \
     && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./

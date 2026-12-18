@@ -1043,6 +1043,47 @@ class YouTubeAutomationAgent {
       }
     });
 
+    const sendMediaFile = async (req, res, filePath) => {
+      const ext = path.extname(filePath).toLowerCase();
+      const isVideo = ext === '.mp4' || ext === '.webm' || ext === '.mov';
+      if (!isVideo) {
+        return res.sendFile(filePath);
+      }
+      const stat = await fs.stat(filePath);
+      const total = stat.size;
+      const chunkCap = 4 * 1024 * 1024;
+      const contentType = ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : 'video/mp4';
+      const rangeHeader = req.headers.range;
+      if (!rangeHeader && total <= 28 * 1024 * 1024) {
+        return res.sendFile(filePath);
+      }
+      let start = 0;
+      let end = Math.min(chunkCap - 1, total - 1);
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+        if (!match) {
+          res.status(416).set('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        start = match[1] ? Number(match[1]) : 0;
+        const requestedEnd = match[2] ? Number(match[2]) : start + chunkCap - 1;
+        if (start >= total || start < 0) {
+          res.status(416).set('Content-Range', `bytes */${total}`).end();
+          return;
+        }
+        end = Math.min(requestedEnd, start + chunkCap - 1, total - 1);
+      }
+      res.status(206);
+      res.set({
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(end - start + 1),
+        'Content-Type': contentType,
+        'Cache-Control': 'no-transform'
+      });
+      return require('fs').createReadStream(filePath, { start, end }).pipe(res);
+    };
+
     this.app.get('/api/content/:productionId/shorts/:clipId/asset/:kind', async (req, res) => {
       try {
         const clip = await this.db.getShortClip(req.params.clipId);
@@ -1053,7 +1094,7 @@ class YouTubeAutomationAgent {
         const shortsRoot = path.resolve(__dirname, 'data', 'shorts');
         if (!resolved.startsWith(`${shortsRoot}${path.sep}`)) return res.status(403).json({ error: 'Short asset path is not allowed' });
         await fs.access(resolved);
-        return res.sendFile(resolved);
+        return await sendMediaFile(req, res, resolved);
       } catch (_error) {
         return res.status(404).json({ error: 'Short asset not found' });
       }
@@ -1125,7 +1166,7 @@ class YouTubeAutomationAgent {
         const dataRoot = path.resolve(__dirname, 'data');
         if (!resolved.startsWith(`${dataRoot}${path.sep}`)) return res.status(403).json({ error: 'Scene asset path is not allowed' });
         await fs.access(resolved);
-        return res.sendFile(resolved);
+        return await sendMediaFile(req, res, resolved);
       } catch (_error) {
         return res.status(404).json({ error: 'Scene asset not found' });
       }
@@ -1214,7 +1255,7 @@ class YouTubeAutomationAgent {
           .some(root => resolved.startsWith(`${root}${path.sep}`));
         if (!allowedPath) return res.status(403).json({ error: 'Asset path is not allowed' });
         await fs.access(resolved);
-        return res.sendFile(resolved);
+        return await sendMediaFile(req, res, resolved);
       } catch (_error) {
         return res.status(404).json({ error: 'Asset not found' });
       }

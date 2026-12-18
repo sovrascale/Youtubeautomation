@@ -214,11 +214,18 @@ class GoogleOmniProvider extends VideoProvider {
         nativeAudio: true, conversationalEditing: true
       }
     });
+    const useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
     const key = options.apiKey || creds.gemini?.apiKey || process.env.GEMINI_API_KEY;
     if (options.client) this.client = options.client;
-    else if (key) {
+    else if (useVertex || key) {
       const { GoogleGenAI } = require('@google/genai');
-      this.client = new GoogleGenAI({ apiKey: key });
+      this.client = useVertex
+        ? new GoogleGenAI({
+            vertexai: true,
+            project: process.env.GOOGLE_CLOUD_PROJECT || 'project-ebcfbebf-b0f9-4a1a-b31',
+            location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1'
+          })
+        : new GoogleGenAI({ apiKey: key });
     }
   }
 
