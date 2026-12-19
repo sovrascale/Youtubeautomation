@@ -1234,6 +1234,7 @@ class YouTubeAutomationAgent {
         if (!bundle) return res.status(404).json({ error: 'Content not found' });
         const allowed = {
           video: bundle.assets?.finalVideo?.path,
+          audio: bundle.assets?.audio?.path,
           thumbnail: bundle.assets?.thumbnail?.path,
           captions: bundle.assets?.captions?.path,
           script: bundle.assets?.script?.originalPath

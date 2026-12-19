@@ -31,7 +31,7 @@ function buildLoudnormFilter(options = {}) {
   const integrated = clampNumber(options.integratedLufs ?? process.env.AUDIO_TARGET_LUFS, -30, -9, DEFAULT_LOUDNORM.integratedLufs);
   const truePeak = clampNumber(options.truePeakDb ?? process.env.AUDIO_TRUE_PEAK_DB, -6, -0.5, DEFAULT_LOUDNORM.truePeakDb);
   const lra = clampNumber(options.lra ?? process.env.AUDIO_LRA, 3, 20, DEFAULT_LOUDNORM.lra);
-  return `loudnorm=I=${integrated}:TP=${truePeak}:LRA=${lra}`;
+  return `loudnorm=I=${integrated}:TP=${truePeak}:LRA=${lra},aresample=48000`;
 }
 
 function escapeRegExp(value) {

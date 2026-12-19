@@ -1446,10 +1446,10 @@ class AIVideoGenerator {
       } else {
         args.push('-c:v', 'copy');
       }
-      args.push('-c:a', 'aac', '-b:a', '192k', '-shortest', muxPath);
+      args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-shortest', muxPath);
       await runFFmpeg(args);
     } else {
-      await runFFmpeg(['-y', ...videoInput, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-shortest', muxPath]);
+      await runFFmpeg(['-y', ...videoInput, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-shortest', muxPath]);
     }
 
     if (muxPath !== outputPath) {
